@@ -80,6 +80,12 @@ struct EngineArgs {
     /// DataFusion setting as key=value; may be repeated
     #[arg(long = "set")]
     settings: Vec<String>,
+    /// Run plain DataFusion, without VayuDB's join optimizations
+    #[arg(long)]
+    plain: bool,
+    /// Declare that a table's files are sorted by a column, as table=column; may be repeated
+    #[arg(long = "sorted")]
+    sorted: Vec<String>,
 }
 
 impl EngineArgs {
@@ -97,6 +103,16 @@ impl EngineArgs {
             memory_limit: self.memory_limit.as_deref().map(engine::parse_size).transpose()?,
             target_partitions: self.partitions,
             settings,
+            plain: self.plain,
+            sorted_by: self
+                .sorted
+                .iter()
+                .map(|kv| {
+                    kv.split_once('=')
+                        .map(|(t, c)| (t.trim().to_lowercase(), c.trim().to_string()))
+                        .ok_or_else(|| anyhow!("--sorted expects table=column, got {kv}"))
+                })
+                .collect::<Result<_>>()?,
         })
     }
 
@@ -111,6 +127,12 @@ impl EngineArgs {
         }
         for s in &self.settings {
             args.extend(["--set".into(), s.clone()]);
+        }
+        if self.plain {
+            args.push("--plain".into());
+        }
+        for s in &self.sorted {
+            args.extend(["--sorted".into(), s.clone()]);
         }
         args
     }

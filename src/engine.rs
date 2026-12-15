@@ -3,8 +3,13 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use std::sync::Arc;
+
+use datafusion::execution::SessionStateBuilder;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
-use datafusion::prelude::{ParquetReadOptions, SessionConfig, SessionContext};
+use datafusion::prelude::{ParquetReadOptions, SessionConfig, SessionContext, col};
+
+use crate::runtime_filter::AdaptiveRuntimeFilter;
 
 /// Knobs for one engine instance.
 #[derive(Clone, Debug, Default)]
@@ -16,6 +21,11 @@ pub struct EngineConfig {
     pub target_partitions: Option<usize>,
     /// Raw DataFusion settings, e.g. ("datafusion.optimizer.hash_join_single_partition_threshold", "0").
     pub settings: Vec<(String, String)>,
+    /// Run plain DataFusion, without VayuDB's join optimizations (for comparison).
+    pub plain: bool,
+    /// Declared sort order of tables' files, as (table, column): each file is sorted by
+    /// that column, ascending. The engine trusts this; it does not check it.
+    pub sorted_by: Vec<(String, String)>,
 }
 
 /// Build a session and register every sub-directory of `data_dir` that holds
@@ -36,7 +46,16 @@ pub async fn create_context(cfg: &EngineConfig, data_dir: &Path) -> Result<Sessi
     if let Some(limit) = cfg.memory_limit {
         runtime = runtime.with_memory_limit(limit, 1.0);
     }
-    let ctx = SessionContext::new_with_config_rt(config, runtime.build_arc()?);
+    let mut state = SessionStateBuilder::new()
+        .with_config(config)
+        .with_runtime_env(runtime.build_arc()?)
+        .with_default_features();
+    if !cfg.plain {
+        // Runs after DataFusion's own physical optimizer rules, so the joins'
+        // runtime filters have already been pushed into the scans.
+        state = state.with_physical_optimizer_rule(Arc::new(AdaptiveRuntimeFilter::default()));
+    }
+    let ctx = SessionContext::new_with_state(state.build());
 
     let mut found = 0;
     let mut entries: Vec<_> = std::fs::read_dir(data_dir)
@@ -54,7 +73,17 @@ pub async fn create_context(cfg: &EngineConfig, data_dir: &Path) -> Result<Sessi
         if has_parquet {
             let name = entry.file_name().to_string_lossy().to_lowercase();
             let location = format!("{}/", path.canonicalize()?.display());
-            ctx.register_parquet(&name, &location, ParquetReadOptions::default())
+            let mut options = ParquetReadOptions::default();
+            let sort: Vec<_> = cfg
+                .sorted_by
+                .iter()
+                .filter(|(t, _)| *t == name)
+                .map(|(_, c)| col(c.as_str()).sort(true, false))
+                .collect();
+            if !sort.is_empty() {
+                options = options.file_sort_order(vec![sort]);
+            }
+            ctx.register_parquet(&name, &location, options)
                 .await
                 .with_context(|| format!("registering table {name}"))?;
             found += 1;
