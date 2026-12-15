@@ -24,8 +24,8 @@ use std::sync::Arc;
 use datafusion::common::Result;
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::tree_node::{Transformed, TreeNode};
-use datafusion::datasource::physical_plan::ParquetSource;
 use datafusion::datasource::physical_plan::FileScanConfigBuilder;
+use datafusion::datasource::physical_plan::ParquetSource;
 use datafusion::datasource::source::DataSourceExec;
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::physical_plan::ExecutionPlan;
@@ -45,13 +45,18 @@ pub struct AdaptiveRuntimeFilter {
 
 impl Default for AdaptiveRuntimeFilter {
     fn default() -> Self {
-        Self { max_selectivity: 0.5, verbose: std::env::var_os("VAYU_DEBUG").is_some() }
+        Self {
+            max_selectivity: 0.5,
+            verbose: std::env::var_os("VAYU_DEBUG").is_some(),
+        }
     }
 }
 
 /// Estimated output rows of a plan node, if DataFusion can estimate them.
 fn estimated_rows(plan: &Arc<dyn ExecutionPlan>) -> Option<usize> {
-    let stats = StatisticsContext::new().compute_arc(plan, &StatisticsArgs::new()).ok()?;
+    let stats = StatisticsContext::new()
+        .compute_arc(plan, &StatisticsArgs::new())
+        .ok()?;
     stats.num_rows.get_value().copied()
 }
 
@@ -62,9 +67,13 @@ fn single_table_scan(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionP
     let mut node = Arc::clone(plan);
     loop {
         if let Some(ds) = node.downcast_ref::<DataSourceExec>() {
-            return ds.downcast_to_file_source::<ParquetSource>().map(|_| node.clone());
+            return ds
+                .downcast_to_file_source::<ParquetSource>()
+                .map(|_| node.clone());
         }
-        if node.downcast_ref::<AggregateExec>().is_some() || node.downcast_ref::<HashJoinExec>().is_some() {
+        if node.downcast_ref::<AggregateExec>().is_some()
+            || node.downcast_ref::<HashJoinExec>().is_some()
+        {
             return None;
         }
         let children = node.children();
@@ -81,12 +90,18 @@ fn enable_row_filtering(scan: &DataSourceExec) -> Option<Arc<dyn ExecutionPlan>>
         return None; // already on
     }
     let source = parquet.clone().with_pushdown_filters(true);
-    let config = FileScanConfigBuilder::from(config.clone()).with_source(Arc::new(source)).build();
+    let config = FileScanConfigBuilder::from(config.clone())
+        .with_source(Arc::new(source))
+        .build();
     Some(Arc::new(DataSourceExec::new(Arc::new(config))))
 }
 
 impl PhysicalOptimizerRule for AdaptiveRuntimeFilter {
-    fn optimize(&self, plan: Arc<dyn ExecutionPlan>, config: &ConfigOptions) -> Result<Arc<dyn ExecutionPlan>> {
+    fn optimize(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        config: &ConfigOptions,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
         if !config.optimizer.enable_join_dynamic_filter_pushdown
             || !config.optimizer.enable_dynamic_filter_pushdown
             || config.execution.parquet.pushdown_filters
@@ -108,11 +123,10 @@ impl PhysicalOptimizerRule for AdaptiveRuntimeFilter {
                     }
                     Ok((probe_scan, kept / base))
                 })();
-                if self.verbose {
-                    if let Err(reason) = &decision {
+                if self.verbose
+                    && let Err(reason) = &decision {
                         eprintln!("[vayudb] hash join skipped: {reason}");
                     }
-                }
                 let decision = decision.ok();
                 if let Some((probe_scan, selectivity)) = decision {
                     let on = selectivity <= self.max_selectivity;
@@ -138,12 +152,11 @@ impl PhysicalOptimizerRule for AdaptiveRuntimeFilter {
 
         // Pass 2: rebuild those scans with row-level filtering turned on.
         plan.transform_up(|node| {
-            if targets.contains(&(Arc::as_ptr(&node) as *const ())) {
-                if let Some(ds) = node.downcast_ref::<DataSourceExec>() {
-                    if let Some(new_scan) = enable_row_filtering(ds) {
-                        return Ok(Transformed::yes(new_scan));
-                    }
-                }
+            if targets.contains(&(Arc::as_ptr(&node) as *const ()))
+                && let Some(ds) = node.downcast_ref::<DataSourceExec>()
+                && let Some(new_scan) = enable_row_filtering(ds)
+            {
+                return Ok(Transformed::yes(new_scan));
             }
             Ok(Transformed::no(node))
         })

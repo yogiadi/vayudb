@@ -63,7 +63,10 @@ pub fn summarize(batches: &[RecordBatch]) -> Result<String> {
                 rows.push("...".to_string());
                 break 'outer;
             }
-            let cells: Vec<String> = formatters.iter().map(|f| f.value(row).to_string()).collect();
+            let cells: Vec<String> = formatters
+                .iter()
+                .map(|f| f.value(row).to_string())
+                .collect();
             rows.push(cells.join("|"));
         }
     }
@@ -71,7 +74,12 @@ pub fn summarize(batches: &[RecordBatch]) -> Result<String> {
 }
 
 /// Run one query `runs` times after a warm-up run (used inside the child process).
-pub async fn run_query(ctx: &SessionContext, name: &str, sql: &str, runs: usize) -> Result<QueryReport> {
+pub async fn run_query(
+    ctx: &SessionContext,
+    name: &str,
+    sql: &str,
+    runs: usize,
+) -> Result<QueryReport> {
     let mut times_ms = Vec::with_capacity(runs);
     let mut last = Vec::new();
     for i in 0..=runs {
@@ -128,12 +136,19 @@ pub fn run_all(files: &[PathBuf], runs: usize, engine_args: &[String]) -> Result
         let name = file.file_stem().unwrap().to_string_lossy().to_string();
         if !output.status.success() {
             let err = String::from_utf8_lossy(&output.stderr);
-            println!("{name:<24} FAILED: {}", err.trim().lines().last().unwrap_or("unknown error"));
+            println!(
+                "{name:<24} FAILED: {}",
+                err.trim().lines().last().unwrap_or("unknown error")
+            );
             continue;
         }
         let report: QueryReport = serde_json::from_slice(&output.stdout)
             .with_context(|| format!("bad report from child for {name}"))?;
-        let min = report.times_ms.iter().cloned().fold(f64::INFINITY, f64::min);
+        let min = report
+            .times_ms
+            .iter()
+            .cloned()
+            .fold(f64::INFINITY, f64::min);
         println!(
             "{:<24} {:>10.1} {:>10.1} {:>10.0} {:>8}  {}",
             report.name,

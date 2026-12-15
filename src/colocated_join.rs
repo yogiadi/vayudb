@@ -38,6 +38,7 @@ use datafusion::physical_expr::{Partitioning, RangePartitioning};
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
+use datafusion::physical_plan::execution_plan::{ChildrenPropertiesMode, ReplaceChildrenOptions};
 use datafusion::physical_plan::filter::FilterExec;
 use datafusion::physical_plan::joins::{HashJoinExec, PartitionMode, SortMergeJoinExec};
 use datafusion::physical_plan::projection::ProjectionExec;
@@ -50,7 +51,9 @@ pub struct ColocatedMergeJoin {
 
 impl ColocatedMergeJoin {
     pub fn new() -> Self {
-        Self { verbose: std::env::var_os("VAYU_DEBUG").is_some() }
+        Self {
+            verbose: std::env::var_os("VAYU_DEBUG").is_some(),
+        }
     }
 }
 
@@ -62,12 +65,18 @@ struct Side {
 }
 
 /// Walk down from a join input, skipping shuffles and collecting filters/projections.
+/// The files of both join sides that cover one key range.
+type FilePair = (Vec<PartitionedFile>, Vec<PartitionedFile>);
+
 fn find_side(plan: &Arc<dyn ExecutionPlan>) -> Option<Side> {
     let mut wrappers = Vec::new();
     let mut node = Arc::clone(plan);
     loop {
         if node.downcast_ref::<DataSourceExec>().is_some() {
-            return Some(Side { scan: node, wrappers });
+            return Some(Side {
+                scan: node,
+                wrappers,
+            });
         }
         let is_shuffle = node.downcast_ref::<RepartitionExec>().is_some()
             || node.downcast_ref::<CoalescePartitionsExec>().is_some();
@@ -96,7 +105,12 @@ fn key_name(expr: &Arc<dyn datafusion::physical_plan::PhysicalExpr>) -> Option<S
 fn file_key_range(path: &str, column: &str) -> Option<(i64, i64)> {
     let reader = SerializedFileReader::new(File::open(path).ok()?).ok()?;
     let meta = reader.metadata();
-    let index = meta.file_metadata().schema_descr().columns().iter().position(|c| c.name() == column)?;
+    let index = meta
+        .file_metadata()
+        .schema_descr()
+        .columns()
+        .iter()
+        .position(|c| c.name() == column)?;
     let mut range: Option<(i64, i64)> = None;
     for rg in meta.row_groups() {
         let (lo, hi) = match rg.column(index).statistics()? {
@@ -114,14 +128,19 @@ fn file_key_range(path: &str, column: &str) -> Option<(i64, i64)> {
 
 /// The scan's whole files (DataFusion may have split them into byte ranges) with
 /// their key ranges, sorted by min key. None if any range is unknown or ranges overlap.
-fn files_with_ranges(scan: &DataSourceExec, column: &str) -> Option<Vec<(PartitionedFile, i64, i64, u64)>> {
+fn files_with_ranges(
+    scan: &DataSourceExec,
+    column: &str,
+) -> Option<Vec<(PartitionedFile, i64, i64, u64)>> {
     let (config, _) = scan.downcast_to_file_source::<ParquetSource>()?;
     let mut by_path: BTreeMap<String, PartitionedFile> = BTreeMap::new();
     for group in &config.file_groups {
         for file in group.files() {
             let mut whole = file.clone();
             whole.range = None;
-            by_path.entry(file.object_meta.location.to_string()).or_insert(whole);
+            by_path
+                .entry(file.object_meta.location.to_string())
+                .or_insert(whole);
         }
     }
     let mut files = Vec::new();
@@ -137,10 +156,16 @@ fn files_with_ranges(scan: &DataSourceExec, column: &str) -> Option<Vec<(Partiti
 
 /// Is this scan declared sorted (ascending) by `column` first?
 fn sorted_by(scan: &DataSourceExec, column: &str) -> bool {
-    let Some((config, _)) = scan.downcast_to_file_source::<ParquetSource>() else { return false };
+    let Some((config, _)) = scan.downcast_to_file_source::<ParquetSource>() else {
+        return false;
+    };
     config.output_ordering.iter().any(|ordering| {
         let first = ordering.first();
-        first.expr.downcast_ref::<Column>().is_some_and(|c| c.name() == column) && !first.options.descending
+        first
+            .expr
+            .downcast_ref::<Column>()
+            .is_some_and(|c| c.name() == column)
+            && !first.options.descending
     })
 }
 
@@ -149,12 +174,16 @@ fn colocate(
     left: Vec<(PartitionedFile, i64, i64, u64)>,
     right: Vec<(PartitionedFile, i64, i64, u64)>,
     target: usize,
-) -> (Vec<(Vec<PartitionedFile>, Vec<PartitionedFile>)>, Vec<i64>) {
+) -> (Vec<FilePair>, Vec<i64>) {
     // 1. Connected components of overlapping key ranges, across both sides.
     let mut all: Vec<(i64, i64, u64, bool, PartitionedFile)> = left
         .into_iter()
         .map(|(f, lo, hi, s)| (lo, hi, s, true, f))
-        .chain(right.into_iter().map(|(f, lo, hi, s)| (lo, hi, s, false, f)))
+        .chain(
+            right
+                .into_iter()
+                .map(|(f, lo, hi, s)| (lo, hi, s, false, f)),
+        )
         .collect();
     all.sort_by_key(|x| (x.0, x.1));
     let mut components: Vec<(Vec<PartitionedFile>, Vec<PartitionedFile>, u64, i64)> = Vec::new();
@@ -164,7 +193,11 @@ fn colocate(
             components.push((Vec::new(), Vec::new(), 0, lo));
         }
         let c = components.last_mut().unwrap();
-        if is_left { c.0.push(file) } else { c.1.push(file) }
+        if is_left {
+            c.0.push(file)
+        } else {
+            c.1.push(file)
+        }
         c.2 += size;
         current_hi = current_hi.max(hi);
     }
@@ -191,27 +224,48 @@ fn colocate(
 }
 
 /// Rebuild a scan with one file group per key range, then re-apply its wrappers.
-fn rebuild_side(side: &Side, groups: Vec<Vec<PartitionedFile>>, split_points: &[i64]) -> Result<Arc<dyn ExecutionPlan>> {
+fn rebuild_side(
+    side: &Side,
+    groups: Vec<Vec<PartitionedFile>>,
+    split_points: &[i64],
+) -> Result<Arc<dyn ExecutionPlan>> {
     let scan = side.scan.downcast_ref::<DataSourceExec>().expect("checked");
-    let (config, _) = scan.downcast_to_file_source::<ParquetSource>().expect("checked");
-    let ordering = config.output_ordering.first().cloned().expect("checked by sorted_by");
+    let (config, _) = scan
+        .downcast_to_file_source::<ParquetSource>()
+        .expect("checked");
+    let ordering = config
+        .output_ordering
+        .first()
+        .cloned()
+        .expect("checked by sorted_by");
     let config = FileScanConfigBuilder::from(config.clone())
         .with_file_groups(groups.into_iter().map(FileGroup::new).collect())
         .build();
     // Declare what we built: partition i holds the key range [split[i-1], split[i]).
     // Both sides use the same split points, so equal keys meet in the same partition.
-    let splits = split_points.iter().map(|k| SplitPoint::new(vec![ScalarValue::Int64(Some(*k))])).collect();
+    let splits = split_points
+        .iter()
+        .map(|k| SplitPoint::new(vec![ScalarValue::Int64(Some(*k))]))
+        .collect();
     let partitioning = Partitioning::Range(RangePartitioning::try_new(ordering, splits)?);
     let mut plan: Arc<dyn ExecutionPlan> =
         Arc::new(DataSourceExec::new(Arc::new(config)).with_partitioning(partitioning));
     for wrapper in side.wrappers.iter().rev() {
-        plan = Arc::clone(wrapper).with_new_children(vec![plan])?;
+        // The partitioning changed, so the wrappers' properties must be recomputed.
+        plan = Arc::clone(wrapper).replace_children(
+            vec![plan],
+            ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
+        )?;
     }
     Ok(plan)
 }
 
 impl ColocatedMergeJoin {
-    fn try_rewrite(&self, join: &HashJoinExec, target: usize) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+    fn try_rewrite(
+        &self,
+        join: &HashJoinExec,
+        target: usize,
+    ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
         if *join.partition_mode() != PartitionMode::Partitioned
             || *join.join_type() != JoinType::Inner
             || join.on().len() != 1
@@ -219,7 +273,9 @@ impl ColocatedMergeJoin {
             return Ok(None);
         }
         let (lk, rk) = &join.on()[0];
-        let (Some(lname), Some(rname)) = (key_name(lk), key_name(rk)) else { return Ok(None) };
+        let (Some(lname), Some(rname)) = (key_name(lk), key_name(rk)) else {
+            return Ok(None);
+        };
         let (Some(left), Some(right)) = (find_side(join.left()), find_side(join.right())) else {
             return Ok(None);
         };
@@ -227,14 +283,20 @@ impl ColocatedMergeJoin {
         let rscan = right.scan.downcast_ref::<DataSourceExec>().expect("found");
         if !sorted_by(lscan, &lname) || !sorted_by(rscan, &rname) {
             if self.verbose {
-                eprintln!("[vayudb] colocated join skipped: inputs not declared sorted by {lname} / {rname}");
+                eprintln!(
+                    "[vayudb] colocated join skipped: inputs not declared sorted by {lname} / {rname}"
+                );
             }
             return Ok(None);
         }
-        let (Some(lfiles), Some(rfiles)) = (files_with_ranges(lscan, &lname), files_with_ranges(rscan, &rname))
-        else {
+        let (Some(lfiles), Some(rfiles)) = (
+            files_with_ranges(lscan, &lname),
+            files_with_ranges(rscan, &rname),
+        ) else {
             if self.verbose {
-                eprintln!("[vayudb] colocated join skipped: missing or overlapping file key ranges");
+                eprintln!(
+                    "[vayudb] colocated join skipped: missing or overlapping file key ranges"
+                );
             }
             return Ok(None);
         };
@@ -254,7 +316,10 @@ impl ColocatedMergeJoin {
             join.on().to_vec(),
             join.filter().cloned(),
             JoinType::Inner,
-            vec![SortOptions { descending: false, nulls_first: false }],
+            vec![SortOptions {
+                descending: false,
+                nulls_first: false,
+            }],
             join.null_equality(),
         )?;
         let smj: Arc<dyn ExecutionPlan> = Arc::new(smj);
@@ -262,13 +327,14 @@ impl ColocatedMergeJoin {
         let out = match &join.projection {
             Some(indices) => {
                 let schema = smj.schema();
-                let exprs: Vec<(Arc<dyn datafusion::physical_plan::PhysicalExpr>, String)> = indices
-                    .iter()
-                    .map(|&i| {
-                        let name = schema.field(i).name().clone();
-                        (Arc::new(Column::new(&name, i)) as _, name)
-                    })
-                    .collect();
+                let exprs: Vec<(Arc<dyn datafusion::physical_plan::PhysicalExpr>, String)> =
+                    indices
+                        .iter()
+                        .map(|&i| {
+                            let name = schema.field(i).name().clone();
+                            (Arc::new(Column::new(&name, i)) as _, name)
+                        })
+                        .collect();
                 Arc::new(ProjectionExec::try_new(exprs, smj)?) as Arc<dyn ExecutionPlan>
             }
             None => smj,
@@ -278,13 +344,17 @@ impl ColocatedMergeJoin {
 }
 
 impl PhysicalOptimizerRule for ColocatedMergeJoin {
-    fn optimize(&self, plan: Arc<dyn ExecutionPlan>, config: &ConfigOptions) -> Result<Arc<dyn ExecutionPlan>> {
+    fn optimize(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        config: &ConfigOptions,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
         let target = config.execution.target_partitions;
         plan.transform_up(|node| {
-            if let Some(join) = node.downcast_ref::<HashJoinExec>() {
-                if let Some(new_plan) = self.try_rewrite(join, target)? {
-                    return Ok(Transformed::yes(new_plan));
-                }
+            if let Some(join) = node.downcast_ref::<HashJoinExec>()
+                && let Some(new_plan) = self.try_rewrite(join, target)?
+            {
+                return Ok(Transformed::yes(new_plan));
             }
             Ok(Transformed::no(node))
         })

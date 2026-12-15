@@ -1,5 +1,8 @@
 # VayuDB
 
+[![CI](https://github.com/yogiadi/vayudb/actions/workflows/ci.yml/badge.svg)](https://github.com/yogiadi/vayudb/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 A join-focused analytical query engine for data that lives in a lake, built in Rust
 on [Apache DataFusion](https://datafusion.apache.org/).
 
@@ -77,3 +80,7 @@ benchmarks/baselines/  DuckDB and StarRocks runners
 benchmarks/results/    raw results as JSON
 prototype/          the original Python prototype: a from-scratch engine, for learning
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under [Apache-2.0](LICENSE).

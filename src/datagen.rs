@@ -25,13 +25,15 @@ type Batches = Box<dyn Iterator<Item = Result<RecordBatch, ArrowError>> + Send>;
 fn batches(table: &str, sf: f64, part: i32, parts: i32) -> Result<Batches> {
     const BATCH: usize = 8192;
     Ok(match table {
-        "orders" => Box::new(OrderArrow::new(OrderGenerator::new(sf, part, parts)).with_batch_size(BATCH)),
-        "lineitem" => {
-            Box::new(LineItemArrow::new(LineItemGenerator::new(sf, part, parts)).with_batch_size(BATCH))
+        "orders" => {
+            Box::new(OrderArrow::new(OrderGenerator::new(sf, part, parts)).with_batch_size(BATCH))
         }
-        "customer" => {
-            Box::new(CustomerArrow::new(CustomerGenerator::new(sf, part, parts)).with_batch_size(BATCH))
-        }
+        "lineitem" => Box::new(
+            LineItemArrow::new(LineItemGenerator::new(sf, part, parts)).with_batch_size(BATCH),
+        ),
+        "customer" => Box::new(
+            CustomerArrow::new(CustomerGenerator::new(sf, part, parts)).with_batch_size(BATCH),
+        ),
         other => bail!("unknown table {other}; supported: {}", TABLES.join(", ")),
     })
 }
@@ -69,7 +71,11 @@ pub fn generate(sf: f64, out: &Path, files: usize, tables: &[String]) -> Result<
         }
         std::fs::create_dir_all(&dir)?;
         // Small tables at small scale factors would otherwise be split into near-empty files.
-        let parts = if table == "customer" { files.min(4) } else { files } as i32;
+        let parts = if table == "customer" {
+            files.min(4)
+        } else {
+            files
+        } as i32;
         let rows: u64 = std::thread::scope(|s| {
             let handles: Vec<_> = (1..=parts)
                 .map(|p| {

@@ -7,7 +7,11 @@ use datafusion::arrow::util::pretty::pretty_format_batches;
 use vayudb::{bench, datagen, engine};
 
 #[derive(Parser)]
-#[command(name = "vayudb", version, about = "A join-focused query engine on Apache DataFusion")]
+#[command(
+    name = "vayudb",
+    version,
+    about = "A join-focused query engine on Apache DataFusion"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Cmd,
@@ -26,7 +30,11 @@ enum Cmd {
         /// Number of Parquet files per table
         #[arg(long, default_value_t = 8)]
         files: usize,
-        #[arg(long, value_delimiter = ',', default_value = "orders,lineitem,customer")]
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "orders,lineitem,customer"
+        )]
         tables: Vec<String>,
     },
     /// Run one SQL statement and print the result
@@ -100,7 +108,11 @@ impl EngineArgs {
             })
             .collect::<Result<_>>()?;
         Ok(engine::EngineConfig {
-            memory_limit: self.memory_limit.as_deref().map(engine::parse_size).transpose()?,
+            memory_limit: self
+                .memory_limit
+                .as_deref()
+                .map(engine::parse_size)
+                .transpose()?,
             target_partitions: self.partitions,
             settings,
             plain: self.plain,
@@ -141,11 +153,24 @@ impl EngineArgs {
 #[tokio::main]
 async fn main() -> Result<()> {
     match Cli::parse().command {
-        Cmd::Gen { sf, out, files, tables } => datagen::generate(sf, &out, files, &tables)?,
+        Cmd::Gen {
+            sf,
+            out,
+            files,
+            tables,
+        } => datagen::generate(sf, &out, files, &tables)?,
 
-        Cmd::Sql { query, analyze, engine } => {
+        Cmd::Sql {
+            query,
+            analyze,
+            engine,
+        } => {
             let ctx = engine::create_context(&engine.config()?, &engine.data).await?;
-            let sql = if analyze { format!("EXPLAIN ANALYZE {query}") } else { query };
+            let sql = if analyze {
+                format!("EXPLAIN ANALYZE {query}")
+            } else {
+                query
+            };
             let start = Instant::now();
             let batches = ctx.sql(&sql).await?.collect().await?;
             let elapsed = start.elapsed();
@@ -154,7 +179,13 @@ async fn main() -> Result<()> {
             println!("({rows} rows, {:.1} ms)", elapsed.as_secs_f64() * 1000.0);
         }
 
-        Cmd::Bench { queries, runs, only, json, engine } => {
+        Cmd::Bench {
+            queries,
+            runs,
+            only,
+            json,
+            engine,
+        } => {
             let files = bench::query_files(&queries, only.as_deref())?;
             let reports = bench::run_all(&files, runs, &engine.to_args())?;
             if let Some(path) = json {
