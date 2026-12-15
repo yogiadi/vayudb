@@ -165,3 +165,23 @@ j3 is the closest race: both engines spend nearly all their time decoding the
 60M-row lineitem file, and VayuDB now uses slightly less CPU in total (about 1.2 s
 against DuckDB's 1.3 s).
 
+### Confirmed at SF30 (180M lineitem rows, 45M orders, 6 GB of Parquet)
+
+Median of 6 runs per query (3 alternating rounds × 2 runs), same rules. All answers
+identical. Raw numbers: `benchmarks/results/sf30-head-to-head.json`.
+
+| Query | VayuDB ms | DuckDB ms | Speed-up | VayuDB MiB | DuckDB MiB |
+|---|---:|---:|---:|---:|---:|
+| j1: plain big join | 729 | 2,385 | 3.27× | 181 | 1,902 |
+| j2: join + group by | 2,065 | 4,045 | 1.96× | 331 | 3,399 |
+| j3: selective orders | 1,082 | 1,142 | 1.06× | 329 | 283 |
+| j4: selective lineitem | 987 | 1,278 | 1.29× | 330 | 526 |
+| j5: wide strings | 3,598 | 4,947 | 1.38× | 921 | 2,894 |
+| j6: many-to-many | 3,513 | 7,304 | 2.08× | 369 | 8,726 |
+
+One exception to "less memory on every query": j3 at SF30 uses 16% more than DuckDB.
+Each of VayuDB's 8 partitions holds its Parquet row groups while decoding them (about
+11 MB each). With 4 partitions j3 uses 275 MiB, below DuckDB, and takes 1,068 ms,
+still faster, so this is a speed-for-memory trade-off in the default partition count,
+not a leak. Disabling the Parquet page index made no difference.
+

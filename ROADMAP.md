@@ -52,7 +52,9 @@ VayuDB also uses less memory than DuckDB on every query (1.1–11.6× less).
 - [x] **6. Detect sorted data automatically** from Parquet `sorting_columns` metadata,
       verified while the join runs. No `--sorted` flags needed.
 - [x] **7. Re-run the full head-to-head** at SF10: all six queries won.
-- [ ] **7b. Confirm at SF30.**
+- [x] **7b. Confirm at SF30.** All six won (1.06×–3.27×), identical answers.
+- [ ] **7c. j3 memory at SF30** is 16% above DuckDB's with 8 partitions (row-group
+      buffers per partition). Choose the partition count from a memory budget.
 
 ## Phase 2: beat StarRocks on joins
 
