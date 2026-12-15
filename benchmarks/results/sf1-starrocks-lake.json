@@ -1,0 +1,68 @@
+[
+  {
+    "name": "j1_count",
+    "times_ms": [
+      267.3144460000003,
+      278.19112899999254,
+      248.551257000031
+    ],
+    "peak_rss_mib": 76.751,
+    "rows": 1,
+    "result": "6001215"
+  },
+  {
+    "name": "j2_group",
+    "times_ms": [
+      424.2209080000521,
+      455.0682610000649,
+      407.62851199997385
+    ],
+    "peak_rss_mib": 144.41,
+    "rows": 5,
+    "result": "1-URGENT|1201581|45969422546.87; 2-HIGH|1202490|46033003696.98; 3-MEDIUM|1194959|45698023582.03; 4-NOT SPECIFIED|1199524|45820992304.35; 5-LOW|1202661|46055868770.97"
+  },
+  {
+    "name": "j3_selective_orders",
+    "times_ms": [
+      399.69807800002854,
+      429.8613630001,
+      375.5962839999256
+    ],
+    "peak_rss_mib": 15.372,
+    "rows": 1,
+    "result": "77112|2945773566.57"
+  },
+  {
+    "name": "j4_selective_lineitem",
+    "times_ms": [
+      540.5913419999706,
+      523.4687700000222,
+      477.2037210000235
+    ],
+    "peak_rss_mib": 40.881,
+    "rows": 1,
+    "result": "275554|58989341733.30"
+  },
+  {
+    "name": "j5_wide_payload",
+    "times_ms": [
+      951.3285600000927,
+      869.2211269999461,
+      825.8760250000705
+    ],
+    "peak_rss_mib": 247.015,
+    "rows": 1,
+    "result": "zzle; ironic accounts affix slyly regular pinto b|zzle? slyly final platelets sleep quickly. |2901744"
+  },
+  {
+    "name": "j6_many_to_many",
+    "times_ms": [
+      518.572666999944,
+      439.7317899999962,
+      501.5981090000423
+    ],
+    "peak_rss_mib": 337.602,
+    "rows": 1,
+    "result": "24009318"
+  }
+]
