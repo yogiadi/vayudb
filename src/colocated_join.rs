@@ -24,7 +24,6 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::sync::Arc;
 
-use datafusion::arrow::compute::SortOptions;
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::common::{JoinType, Result, ScalarValue, SplitPoint};
@@ -40,7 +39,9 @@ use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
 use datafusion::physical_plan::execution_plan::{ChildrenPropertiesMode, ReplaceChildrenOptions};
 use datafusion::physical_plan::filter::FilterExec;
-use datafusion::physical_plan::joins::{HashJoinExec, PartitionMode, SortMergeJoinExec};
+use datafusion::physical_plan::joins::{HashJoinExec, PartitionMode};
+
+use crate::merge_join::MergeJoinExec;
 use datafusion::physical_plan::projection::ProjectionExec;
 use datafusion::physical_plan::repartition::RepartitionExec;
 
@@ -97,6 +98,10 @@ fn find_side(plan: &Arc<dyn ExecutionPlan>) -> Option<Side> {
 }
 
 /// Name of the column a join key refers to, if the key is a plain column.
+fn key_index(expr: &Arc<dyn datafusion::physical_plan::PhysicalExpr>) -> Option<usize> {
+    expr.downcast_ref::<Column>().map(|c| c.index())
+}
+
 fn key_name(expr: &Arc<dyn datafusion::physical_plan::PhysicalExpr>) -> Option<String> {
     expr.downcast_ref::<Column>().map(|c| c.name().to_string())
 }
@@ -201,14 +206,15 @@ fn colocate(
         c.2 += size;
         current_hi = current_hi.max(hi);
     }
-    // 2. Pack consecutive components into `target` groups of similar total size.
-    let total: u64 = components.iter().map(|c| c.2).sum();
-    let per_group = total.div_ceil(target.max(1) as u64).max(1);
+    // 2. Pack consecutive components into at most `target` groups, minimizing the
+    //    largest group: the slowest partition sets the query's wall time.
+    let sizes: Vec<u64> = components.iter().map(|c| c.2.max(1)).collect();
+    let cap = min_capacity(&sizes, target.max(1));
     let mut groups: Vec<(Vec<PartitionedFile>, Vec<PartitionedFile>)> = Vec::new();
     let mut group_min_keys = Vec::new();
     let mut size_in_group = u64::MAX;
-    for (l, r, size, min_key) in components {
-        if size_in_group >= per_group && groups.len() < target {
+    for ((l, r, _, min_key), size) in components.into_iter().zip(sizes) {
+        if size_in_group.saturating_add(size) > cap {
             groups.push((Vec::new(), Vec::new()));
             group_min_keys.push(min_key);
             size_in_group = 0;
@@ -221,6 +227,35 @@ fn colocate(
     // Partition i > 0 starts at its smallest key: those are the range split points.
     let split_points = group_min_keys.into_iter().skip(1).collect();
     (groups, split_points)
+}
+
+/// Smallest capacity such that `sizes`, cut into consecutive groups of at most that
+/// total, need no more than `groups` groups (binary search over the capacity).
+fn min_capacity(sizes: &[u64], groups: usize) -> u64 {
+    let count = |cap: u64| {
+        let (mut n, mut acc) = (0, u64::MAX);
+        for &s in sizes {
+            if acc.saturating_add(s) > cap {
+                n += 1;
+                acc = 0;
+            }
+            acc += s;
+        }
+        n
+    };
+    let (mut lo, mut hi) = (
+        sizes.iter().copied().max().unwrap_or(1),
+        sizes.iter().sum::<u64>().max(1),
+    );
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if count(mid) <= groups {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    lo
 }
 
 /// Rebuild a scan with one file group per key range, then re-apply its wrappers.
@@ -266,8 +301,12 @@ impl ColocatedMergeJoin {
         join: &HashJoinExec,
         target: usize,
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
-        if *join.partition_mode() != PartitionMode::Partitioned
-            || *join.join_type() != JoinType::Inner
+        // Partitioned (big ⋈ big) and CollectLeft (small ⋈ big) joins both qualify:
+        // with both sides sorted, merging is cheaper than building and probing.
+        if !matches!(
+            join.partition_mode(),
+            PartitionMode::Partitioned | PartitionMode::CollectLeft
+        ) || *join.join_type() != JoinType::Inner
             || join.on().len() != 1
         {
             return Ok(None);
@@ -310,35 +349,21 @@ impl ColocatedMergeJoin {
         let (lgroups, rgroups): (Vec<_>, Vec<_>) = groups.into_iter().unzip();
         let new_left = rebuild_side(&left, lgroups, &split_points)?;
         let new_right = rebuild_side(&right, rgroups, &split_points)?;
-        let smj = SortMergeJoinExec::try_new(
+        let (Some(lidx), Some(ridx)) = (key_index(lk), key_index(rk)) else {
+            return Ok(None);
+        };
+        let out = MergeJoinExec::try_new(
             new_left,
             new_right,
-            join.on().to_vec(),
+            lidx,
+            ridx,
             join.filter().cloned(),
-            JoinType::Inner,
-            vec![SortOptions {
-                descending: false,
-                nulls_first: false,
-            }],
-            join.null_equality(),
+            join.projection
+                .as_ref()
+                .map(|p| p.iter().copied().collect()),
+            join.schema(),
         )?;
-        let smj: Arc<dyn ExecutionPlan> = Arc::new(smj);
-        // The hash join may carry a built-in projection; the merge join does not.
-        let out = match &join.projection {
-            Some(indices) => {
-                let schema = smj.schema();
-                let exprs: Vec<(Arc<dyn datafusion::physical_plan::PhysicalExpr>, String)> =
-                    indices
-                        .iter()
-                        .map(|&i| {
-                            let name = schema.field(i).name().clone();
-                            (Arc::new(Column::new(&name, i)) as _, name)
-                        })
-                        .collect();
-                Arc::new(ProjectionExec::try_new(exprs, smj)?) as Arc<dyn ExecutionPlan>
-            }
-            None => smj,
-        };
+        let out: Arc<dyn ExecutionPlan> = Arc::new(out);
         Ok(Some(out))
     }
 }
@@ -367,5 +392,24 @@ impl PhysicalOptimizerRule for ColocatedMergeJoin {
 
     fn schema_check(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::min_capacity;
+
+    #[test]
+    fn even_sizes_split_evenly() {
+        // 16 nearly equal pairs into 8 groups: 2 per group, never 3.
+        let sizes: Vec<u64> = (0..16).map(|i| 100 + (i % 3)).collect();
+        let cap = min_capacity(&sizes, 8);
+        assert!((200..300).contains(&cap), "cap {cap}");
+    }
+
+    #[test]
+    fn capacity_fits_the_largest_item() {
+        assert_eq!(min_capacity(&[5, 50, 5], 8), 50);
+        assert_eq!(min_capacity(&[10, 10, 10, 10], 1), 40);
     }
 }

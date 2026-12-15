@@ -33,8 +33,14 @@ pub struct EngineConfig {
 /// Parquet files as a table named after the directory.
 pub async fn create_context(cfg: &EngineConfig, data_dir: &Path) -> Result<SessionContext> {
     let mut config = SessionConfig::new();
-    if let Some(p) = cfg.target_partitions {
-        config = config.with_target_partitions(p);
+    // VayuDB splits work into twice as many partitions as cores, so a partition
+    // that finishes early leaves less of the machine idle. Plain mode keeps
+    // DataFusion's default (one per core).
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    match cfg.target_partitions {
+        Some(p) => config = config.with_target_partitions(p),
+        None if !cfg.plain => config = config.with_target_partitions(2 * cores),
+        None => {}
     }
     for (key, value) in &cfg.settings {
         config

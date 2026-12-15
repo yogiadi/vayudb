@@ -1,4 +1,10 @@
 use std::path::PathBuf;
+
+// mimalloc is much faster than the system allocator for the many short-lived
+// buffers that vectorized execution creates.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::time::Instant;
 
 use anyhow::{Result, anyhow};

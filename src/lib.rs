@@ -17,4 +17,5 @@ pub mod bench;
 pub mod colocated_join;
 pub mod datagen;
 pub mod engine;
+pub mod merge_join;
 pub mod runtime_filter;

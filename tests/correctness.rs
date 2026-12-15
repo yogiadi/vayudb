@@ -100,7 +100,7 @@ async fn colocated_merge_join_is_used_for_sorted_big_joins() {
     let sql = "SELECT COUNT(*) FROM lineitem JOIN orders ON l_orderkey = o_orderkey";
     let plan = plan_text(&vayu, sql).await;
     assert!(
-        plan.contains("SortMergeJoinExec"),
+        plan.contains("VayuMergeJoinExec"),
         "expected a merge join:\n{plan}"
     );
     assert!(
@@ -117,7 +117,7 @@ async fn hash_join_is_kept_when_sort_order_is_not_declared() {
     let sql = "SELECT COUNT(*) FROM lineitem JOIN orders ON l_orderkey = o_orderkey";
     let plan = plan_text(&ctx, sql).await;
     assert!(plan.contains("HashJoinExec"), "{plan}");
-    assert!(!plan.contains("SortMergeJoinExec"), "{plan}");
+    assert!(!plan.contains("VayuMergeJoinExec"), "{plan}");
 }
 
 /// If a table's files overlap in key range, merging them in file order would not
@@ -145,7 +145,7 @@ async fn overlapping_files_fall_back_to_hash_join() {
     let plain = create_context(&plain_config(), &dir).await.unwrap();
     let plan = plan_text(&vayu, sql).await;
     assert!(
-        !plan.contains("SortMergeJoinExec"),
+        !plan.contains("VayuMergeJoinExec"),
         "must not merge overlapping files:\n{plan}"
     );
     assert_eq!(run(&vayu, sql).await, run(&plain, sql).await);

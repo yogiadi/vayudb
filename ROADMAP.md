@@ -17,25 +17,31 @@
 
 ## Scoreboard (SF10, median ms)
 
-VayuDB with the colocated merge join, against DuckDB in alternating runs. StarRocks
-numbers come from an earlier separate run, so treat that column as indicative until
-it is re-measured head to head.
+VayuDB with its own merge join over sorted files (still declared with `--sorted`),
+against DuckDB on default settings, in alternating runs on the same 4-core machine.
+StarRocks numbers come from an earlier separate run, so treat that column as
+indicative until it is re-measured head to head.
 
 | Query | VayuDB | DuckDB | vs DuckDB | StarRocks native | vs StarRocks |
 |---|---:|---:|---|---:|---|
-| j1: plain big join | 455 | 779 | ✅ 1.71× faster | 627 | likely ahead |
-| j2: join + group by | 1,003 | 1,331 | ✅ 1.33× faster | 777 | ❌ behind |
-| j3: selective orders | 439 | 388 | ❌ 0.89× | 348 | ❌ behind |
-| j4: selective lineitem | 455 | 391 | ❌ 0.86× | 362 | ❌ behind |
-| j5: wide strings | 1,642 | 1,680 | ➖ tie | 2,801 | likely ahead |
-| j6: many-to-many | 1,657 | 2,085 | ✅ 1.26× faster | 2,012 | likely ahead |
+| j1: plain big join | 224 | 915 | ✅ 4.1× faster | 627 | likely ahead |
+| j2: join + group by | 646 | 1,424 | ✅ 2.2× faster | 777 | likely ahead |
+| j3: selective orders | 397 | 387 | ➖ tie (−3%) | 348 | ❌ behind |
+| j4: selective lineitem | 350 | 384 | ✅ 1.10× faster | 362 | ➖ tie |
+| j5: wide strings | 1,192 | 1,684 | ✅ 1.41× faster | 2,801 | likely ahead |
+| j6: many-to-many | 1,040 | 2,199 | ✅ 2.1× faster | 2,012 | likely ahead |
 
 ## Phase 1: beat DuckDB on all six
 
-- [ ] **1. Faster memory allocator** (mimalloc). Small change that helps every query.
-- [ ] **2. Merge join for j3 and j4.** These use a hash join with one small side, which
-      the colocated rule skips today. Both sides are sorted, so try merging them too.
-- [ ] **3. Batch size and parallelism tuning.** Keep only settings that help all queries.
+- [x] **1. Faster memory allocator** (mimalloc). Kept, though no measurable change on its own.
+- [x] **2. VayuDB's own merge join** (`src/merge_join.rs`), also used for small ⋈ big
+      joins. A galloping merge over the key slices replaced DataFusion's general
+      sort-merge join: 1.2–1.9× faster on every query.
+- [x] **3. Parallelism.** Default to 2× cores partitions, and split colocated files
+      into evenly sized groups (an uneven 7-group split was costing j3 ~10%).
+      Batch size and Parquet filter pushdown were tested and left at defaults.
+- [ ] **3b. j3: decode less.** j3 is now bound by Parquet decoding (CPU time equals
+      DuckDB's). Ideas: late materialization of lineitem columns, narrower decimals.
 - [ ] **4. Aggregate before joining** (j2). Pre-sum lineitem per order key while
       streaming the sorted files, so the join sees 4× fewer rows.
 - [ ] **5. Benchmark under a memory limit and at SF30+.** VayuDB uses 2–14× less memory
