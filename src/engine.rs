@@ -9,6 +9,7 @@ use datafusion::execution::SessionStateBuilder;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::prelude::{ParquetReadOptions, SessionConfig, SessionContext, col};
 
+use crate::colocated_join::ColocatedMergeJoin;
 use crate::runtime_filter::AdaptiveRuntimeFilter;
 
 /// Knobs for one engine instance.
@@ -53,7 +54,11 @@ pub async fn create_context(cfg: &EngineConfig, data_dir: &Path) -> Result<Sessi
     if !cfg.plain {
         // Runs after DataFusion's own physical optimizer rules, so the joins'
         // runtime filters have already been pushed into the scans.
-        state = state.with_physical_optimizer_rule(Arc::new(AdaptiveRuntimeFilter::default()));
+        state = state.with_physical_optimizer_rule(Arc::new(ColocatedMergeJoin::new()));
+        // Measured 3-7% slower on the benchmark (see BENCHMARKS.md), so opt-in for now.
+        if std::env::var_os("VAYU_RUNTIME_FILTER").is_some() {
+            state = state.with_physical_optimizer_rule(Arc::new(AdaptiveRuntimeFilter::default()));
+        }
     }
     let ctx = SessionContext::new_with_state(state.build());
 

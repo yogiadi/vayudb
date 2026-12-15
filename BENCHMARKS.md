@@ -95,3 +95,33 @@ python3 benchmarks/baselines/starrocks_bench.py --data-in-container /vdata/sf10 
 
 Run one engine at a time; this run paused the StarRocks container (`docker stop`)
 while VayuDB and DuckDB were measured.
+
+## Update: range-colocated merge join (VayuDB vs DuckDB)
+
+VayuDB's first join optimization (`src/colocated_join.rs`): when both tables' files
+are sorted by the join key, VayuDB reads each file's key range from the Parquet
+footers, pairs up the ranges that line up, and replaces DataFusion's shuffle plus
+hash join with a merge join per key range, one per core. Enable it by declaring
+the sort order: `--sorted orders=o_orderkey --sorted lineitem=l_orderkey`.
+
+SF10, same machine, VayuDB and DuckDB run alternately (3 rounds × 3 runs, median):
+
+| Query | VayuDB ms | DuckDB ms | Speed | VayuDB MiB | DuckDB MiB |
+|---|---:|---:|---:|---:|---:|
+| j1_count | **455** | 779 | 1.71× faster | **126** | 647 |
+| j2_group | **1,003** | 1,331 | 1.33× faster | **205** | 1,265 |
+| j3_selective_orders | 439 | **388** | 0.89× | **194** | 276 |
+| j4_selective_lineitem | 455 | **391** | 0.86× | **205** | 401 |
+| j5_wide_payload | 1,642 | 1,680 | 1.02× (tie) | **545** | 1,342 |
+| j6_many_to_many | **1,657** | 2,085 | 1.26× faster | **185** | 2,682 |
+
+All answers identical. Caveats: this needs files that are sorted by the join key
+and that do not overlap within a table. TPC-H as generated here is the ideal case
+for that, while real lakes need clustering or an Iceberg sort order. It is still
+declared by hand; reading it from Iceberg metadata is the next step. j3 and j4
+(small build side) still use DataFusion's hash join.
+
+The adaptive runtime filter (`src/runtime_filter.rs`) measured 3–7% *slower* in an
+alternating A/B test, because the matching keys are spread across every page, so
+no data can be skipped. It is opt-in (`VAYU_RUNTIME_FILTER=1`) and kept for later
+work.

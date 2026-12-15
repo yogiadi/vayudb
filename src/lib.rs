@@ -10,9 +10,11 @@
 //! * [`engine`]  – builds a DataFusion session and registers Parquet tables
 //! * [`datagen`] – writes TPC-H tables as Parquet, for benchmarks
 //! * [`bench`]   – runs the join benchmark and measures time and peak memory
+//! * [`colocated_join`] – merge-joins tables whose files are already aligned by the join key
 //! * [`runtime_filter`] – turns on row-level runtime filtering only for joins where it pays off
 
 pub mod bench;
+pub mod colocated_join;
 pub mod datagen;
 pub mod engine;
 pub mod runtime_filter;
