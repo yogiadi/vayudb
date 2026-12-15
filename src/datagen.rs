@@ -14,6 +14,7 @@ use datafusion::arrow::array::RecordBatch;
 use datafusion::arrow::error::ArrowError;
 use datafusion::parquet::arrow::ArrowWriter;
 use datafusion::parquet::basic::{Compression, ZstdLevel};
+use datafusion::parquet::file::metadata::SortingColumn;
 use datafusion::parquet::file::properties::WriterProperties;
 use tpchgen::generators::{CustomerGenerator, LineItemGenerator, OrderGenerator};
 use tpchgen_arrow::{CustomerArrow, LineItemArrow, OrderArrow};
@@ -38,6 +39,16 @@ fn batches(table: &str, sf: f64, part: i32, parts: i32) -> Result<Batches> {
     })
 }
 
+/// The column each generated table is sorted by.
+fn sort_key(table: &str) -> Result<&'static str> {
+    Ok(match table {
+        "orders" => "o_orderkey",
+        "lineitem" => "l_orderkey",
+        "customer" => "c_custkey",
+        other => bail!("unknown table {other}"),
+    })
+}
+
 fn write_part(table: &str, sf: f64, part: i32, parts: i32, dir: &Path) -> Result<u64> {
     let mut iter = batches(table, sf, part, parts)?.peekable();
     let schema = match iter.peek() {
@@ -45,9 +56,18 @@ fn write_part(table: &str, sf: f64, part: i32, parts: i32, dir: &Path) -> Result
         Some(Err(e)) => bail!("generating {table}: {e}"),
         None => return Ok(0),
     };
+    // TPC-H generates every table in key order. Record that in the standard
+    // Parquet `sorting_columns` metadata, so readers can use it without flags.
+    let sort_key = sort_key(table)?;
+    let sorting = vec![SortingColumn {
+        column_idx: schema.index_of(sort_key)? as i32,
+        descending: false,
+        nulls_first: false,
+    }];
     let props = WriterProperties::builder()
         .set_compression(Compression::ZSTD(ZstdLevel::try_new(1)?))
         .set_max_row_group_row_count(Some(1 << 20))
+        .set_sorting_columns(Some(sorting))
         .build();
     let file = File::create(dir.join(format!("part-{part:03}.parquet")))?;
     let mut writer = ArrowWriter::try_new(file, schema, Some(props))?;

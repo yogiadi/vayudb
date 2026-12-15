@@ -22,7 +22,7 @@ use datafusion::arrow::array::{
 use datafusion::arrow::compute::{cast, filter_record_batch, interleave, take};
 use datafusion::arrow::datatypes::{DataType, Int64Type, SchemaRef};
 use datafusion::common::tree_node::TreeNodeRecursion;
-use datafusion::common::{JoinSide, Result, internal_err};
+use datafusion::common::{JoinSide, Result, exec_err, internal_err};
 use datafusion::execution::TaskContext;
 use datafusion::physical_expr::{EquivalenceProperties, Partitioning, PhysicalExpr};
 use datafusion::physical_plan::execution_plan::{
@@ -242,6 +242,8 @@ struct Side {
     len: usize,
     pos: usize,
     done: bool,
+    /// Last key of the previous batch, to verify the input really is sorted.
+    last_key: Option<i64>,
     rows: Vec<u32>,
     batches: Vec<u32>,
 }
@@ -257,6 +259,7 @@ impl Side {
             len: 0,
             pos: 0,
             done: false,
+            last_key: None,
             rows: vec![],
             batches: vec![],
         }
@@ -296,6 +299,23 @@ impl Side {
         };
         self.keys.clear();
         self.keys.extend_from_slice(&keys.values()[..self.len]);
+        // The sort order comes from metadata that a writer may get wrong. Check it,
+        // so a mislabeled file fails loudly instead of giving a wrong answer.
+        let first = self.keys.first().copied();
+        let sorted = self.keys.windows(2).all(|w| w[0] <= w[1])
+            && match (self.last_key, first) {
+                (Some(last), Some(first)) => last <= first,
+                _ => true,
+            };
+        if !sorted {
+            return exec_err!(
+                "VayuMergeJoinExec: input is not sorted by its join key, although its \
+                 metadata says so; rerun with plain DataFusion (--plain)"
+            );
+        }
+        if let Some(&last) = self.keys.last() {
+            self.last_key = Some(last);
+        }
         self.pos = 0;
         self.pool.push(batch);
         Ok(())
