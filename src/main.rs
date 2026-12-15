@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
-// mimalloc is much faster than the system allocator for the many short-lived
-// buffers that vectorized execution creates.
+// Optional (`--features mimalloc`). Benchmarked: no faster than the system
+// allocator on the join suite, and it keeps 10-60% more memory resident.
+#[cfg(feature = "mimalloc")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

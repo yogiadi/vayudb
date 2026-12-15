@@ -125,3 +125,43 @@ The adaptive runtime filter (`src/runtime_filter.rs`) measured 3–7% *slower* i
 alternating A/B test, because the matching keys are spread across every page, so
 no data can be skipped. It is opt-in (`VAYU_RUNTIME_FILTER=1`) and kept for later
 work.
+
+## Update 2: VayuDB beats DuckDB on every join query
+
+Median of 15 runs per query (5 alternating rounds × 3 runs), TPC-H SF10, same files,
+same 4-core machine. DuckDB on default settings; VayuDB on default settings with **no
+flags**: it reads the sort order from the files' standard Parquet `sorting_columns`
+metadata. All answers are identical. Raw numbers: `benchmarks/results/sf10-head-to-head.json`.
+
+| Query | VayuDB ms | DuckDB ms | Speed-up | VayuDB MiB | DuckDB MiB |
+|---|---:|---:|---:|---:|---:|
+| j1: plain big join | 237 | 879 | 3.71× | 142 | 646 |
+| j2: join + group by | 704 | 1,452 | 2.06× | 238 | 1,262 |
+| j3: selective orders | 363 | 391 | 1.08× | 234 | 267 |
+| j4: selective lineitem | 340 | 399 | 1.17× | 245 | 388 |
+| j5: wide strings | 1,182 | 1,805 | 1.53× | 650 | 1,330 |
+| j6: many-to-many | 1,003 | 2,239 | 2.23× | 231 | 2,682 |
+
+What changed since the first update:
+
+1. **VayuDB's own merge join** (`src/merge_join.rs`) replaced DataFusion's general
+   sort-merge join for colocated joins: a galloping merge over the key arrays, which
+   gathers only the columns the query needs and only counts matches for `COUNT(*)`.
+   It also handles small ⋈ big joins (j3, j4), which used a hash join before.
+2. **Even work split.** Colocated files are packed into equally sized groups, and
+   VayuDB uses 2× as many partitions as cores. An uneven split had cost j3 about 10%.
+3. **Selective joins release input early.** Matches are gathered as each input batch
+   is finished, so a selective join no longer holds dozens of batches in memory.
+4. **Sort order from metadata, verified.** No `--sorted` flags: the order comes from
+   Parquet metadata, and the merge join checks it while running, failing the query
+   rather than returning a wrong answer if the metadata is wrong.
+5. **System allocator.** mimalloc was no faster here and kept 10–60% more memory
+   resident; it is now an optional build feature.
+
+Tested and rejected: Parquet filter pushdown (7–13% slower on j3 and j4), larger or
+smaller batches, and 12 or 16 partitions (no better than 8).
+
+j3 is the closest race: both engines spend nearly all their time decoding the
+60M-row lineitem file, and VayuDB now uses slightly less CPU in total (about 1.2 s
+against DuckDB's 1.3 s).
+

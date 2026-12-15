@@ -19,7 +19,8 @@ use std::sync::Arc;
 use datafusion::arrow::array::{
     Array, ArrayRef, AsArray, RecordBatch, RecordBatchOptions, UInt32Array,
 };
-use datafusion::arrow::compute::{cast, filter_record_batch, interleave, take};
+use datafusion::arrow::buffer::ScalarBuffer;
+use datafusion::arrow::compute::{cast, concat_batches, filter_record_batch, interleave, take};
 use datafusion::arrow::datatypes::{DataType, Int64Type, SchemaRef};
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::common::{JoinSide, Result, exec_err, internal_err};
@@ -216,6 +217,8 @@ impl ExecutionPlan for MergeJoinExec {
             filter: self.filter.clone(),
             schema: Arc::clone(&self.schema),
             metrics: BaselineMetrics::new(&self.metrics, partition),
+            stash: vec![],
+            stash_rows: 0,
         };
         let stream = futures::stream::try_unfold(state, |mut s| async move {
             let out = s.next_batch().await?;
@@ -237,7 +240,8 @@ struct Side {
     track: bool,
     /// Batches referenced by pending matches; the last one is the current batch.
     pool: Vec<RecordBatch>,
-    keys: Vec<i64>,
+    /// Current batch's keys (shares the batch's buffer, no copy).
+    keys: ScalarBuffer<i64>,
     /// Current batch: number of non-null keys (nulls sort last and never match).
     len: usize,
     pos: usize,
@@ -255,7 +259,7 @@ impl Side {
             key_col,
             track,
             pool: vec![],
-            keys: vec![],
+            keys: ScalarBuffer::from(Vec::<i64>::new()),
             len: 0,
             pos: 0,
             done: false,
@@ -297,14 +301,18 @@ impl Side {
                 .find(|&i| keys.is_null(i))
                 .unwrap_or(keys.len())
         };
-        self.keys.clear();
-        self.keys.extend_from_slice(&keys.values()[..self.len]);
+        self.keys = keys.values().slice(0, self.len);
         // The sort order comes from metadata that a writer may get wrong. Check it,
         // so a mislabeled file fails loudly instead of giving a wrong answer.
-        let first = self.keys.first().copied();
-        let sorted = self.keys.windows(2).all(|w| w[0] <= w[1])
-            && match (self.last_key, first) {
-                (Some(last), Some(first)) => last <= first,
+        // (A branch-free fold, so the compiler can vectorize it.)
+        let in_batch = self
+            .keys
+            .iter()
+            .zip(self.keys.iter().skip(1))
+            .fold(true, |ok, (a, b)| ok & (a <= b));
+        let sorted = in_batch
+            && match (self.last_key, self.keys.first()) {
+                (Some(last), Some(&first)) => last <= first,
                 _ => true,
             };
         if !sorted {
@@ -407,6 +415,9 @@ struct JoinState {
     filter: Option<JoinFilter>,
     schema: SchemaRef,
     metrics: BaselineMetrics,
+    /// Small gathered batches waiting to be output together.
+    stash: Vec<RecordBatch>,
+    stash_rows: usize,
 }
 
 enum Stop {
@@ -420,24 +431,36 @@ impl JoinState {
     async fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
         loop {
             if self.pending >= self.batch_size {
-                return self.flush().map(Some);
+                let batch = self.flush()?;
+                return self.emit(Some(batch)).map(Some);
             }
             if self.finished {
-                return if self.pending > 0 {
-                    self.flush().map(Some)
+                let last = if self.pending > 0 {
+                    Some(self.flush()?)
                 } else {
-                    Ok(None)
+                    None
                 };
+                if last.is_none() && self.stash.is_empty() {
+                    return Ok(None);
+                }
+                return self.emit(last).map(Some);
             }
             if self.pending == 0 {
                 self.left.trim();
                 self.right.trim();
             }
-            // Output before moving to a new batch, so output usually comes from
-            // one batch per side and can use a plain `take`.
+            // Before moving on to a new batch, gather the pending matches, so the
+            // old batch can be released and gathering can use a plain `take`. A
+            // selective join produces few rows per batch: stash them and output
+            // them together.
             let needs_new = self.left.pos >= self.left.len || self.right.pos >= self.right.len;
-            if needs_new && self.pending >= self.batch_size / 2 {
-                return self.flush().map(Some);
+            if needs_new && self.pending > 0 {
+                let batch = self.flush()?;
+                self.stash_rows += batch.num_rows();
+                self.stash.push(batch);
+                if self.stash_rows >= self.batch_size {
+                    return self.emit(None).map(Some);
+                }
             }
             if !self.left.ensure().await? || !self.right.ensure().await? {
                 self.finished = true;
@@ -453,6 +476,33 @@ impl JoinState {
                 }
             }
         }
+    }
+
+    /// Output the stashed batches, followed by `last`, as one batch.
+    fn emit(&mut self, last: Option<RecordBatch>) -> Result<RecordBatch> {
+        let out = if self.stash.is_empty() {
+            match last {
+                Some(batch) => batch,
+                None => return internal_err!("MergeJoinExec: nothing to emit"),
+            }
+        } else {
+            self.stash.extend(last);
+            let rows = self.stash.iter().map(|b| b.num_rows()).sum();
+            let out = if self.schema.fields().is_empty() {
+                RecordBatch::try_new_with_options(
+                    Arc::clone(&self.schema),
+                    vec![],
+                    &RecordBatchOptions::new().with_row_count(Some(rows)),
+                )?
+            } else {
+                concat_batches(&self.schema, &self.stash)?
+            };
+            self.stash.clear();
+            self.stash_rows = 0;
+            out
+        };
+        self.metrics.record_output(out.num_rows());
+        Ok(out)
     }
 
     #[inline]
@@ -558,7 +608,6 @@ impl JoinState {
             side.batches.clear();
             side.trim();
         }
-        self.metrics.record_output(out.num_rows());
         Ok(out)
     }
 }

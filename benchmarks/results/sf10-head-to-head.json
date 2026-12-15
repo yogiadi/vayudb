@@ -1,0 +1,44 @@
+{
+  "j1_count": {
+    "vayudb_ms": 237.005778,
+    "duckdb_ms": 879.1918970000552,
+    "vayudb_mib": 141.81640625,
+    "duckdb_mib": 646.046875,
+    "same": true
+  },
+  "j2_group": {
+    "vayudb_ms": 704.3293040000001,
+    "duckdb_ms": 1451.539973000763,
+    "vayudb_mib": 238.37109375,
+    "duckdb_mib": 1262.37109375,
+    "same": true
+  },
+  "j3_selective_orders": {
+    "vayudb_ms": 362.874526,
+    "duckdb_ms": 391.2197300014668,
+    "vayudb_mib": 234.0546875,
+    "duckdb_mib": 267.4375,
+    "same": true
+  },
+  "j4_selective_lineitem": {
+    "vayudb_ms": 339.91767699999997,
+    "duckdb_ms": 398.58476299923495,
+    "vayudb_mib": 244.83203125,
+    "duckdb_mib": 388.26953125,
+    "same": true
+  },
+  "j5_wide_payload": {
+    "vayudb_ms": 1182.421991,
+    "duckdb_ms": 1805.1724750002904,
+    "vayudb_mib": 650.01953125,
+    "duckdb_mib": 1330.4609375,
+    "same": true
+  },
+  "j6_many_to_many": {
+    "vayudb_ms": 1003.052737,
+    "duckdb_ms": 2239.0226229999826,
+    "vayudb_mib": 230.9765625,
+    "duckdb_mib": 2681.68359375,
+    "same": true
+  }
+}

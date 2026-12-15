@@ -35,13 +35,14 @@ into joins:
 ## Where it stands
 
 The engine runs SQL on Parquet through DataFusion, with a benchmark against DuckDB and
-StarRocks. Its first join optimization, a merge join over files already sorted by the
-join key, beats DuckDB on 3 of the 6 join queries at TPC-H scale factor 10, ties a
-fourth, and uses 2–14× less memory on all of them.
+StarRocks. Its join work so far (a range-colocated merge join with its own merge
+operator, driven by the sort order recorded in Parquet metadata) **beats DuckDB on all
+six join queries** at TPC-H scale factor 10, by 1.08× to 3.7×, while using less memory
+on every one.
 
-The goal is to beat DuckDB on every query, then StarRocks on joins. The plan and the
-current scoreboard are in [ROADMAP.md](ROADMAP.md); full results and how to reproduce
-them are in [BENCHMARKS.md](BENCHMARKS.md).
+The next goal is StarRocks on joins. The plan and the scoreboard are in
+[ROADMAP.md](ROADMAP.md); full results and how to reproduce them are in
+[BENCHMARKS.md](BENCHMARKS.md).
 
 ## Usage
 

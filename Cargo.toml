@@ -6,13 +6,17 @@ description = "A join-focused analytical query engine for data on lakes, built o
 license = "Apache-2.0"
 repository = "https://github.com/yogiadi/vayudb"
 
+[features]
+# Use mimalloc instead of the system allocator (faster allocation, more retained memory).
+mimalloc = ["dep:mimalloc"]
+
 [dependencies]
 datafusion = "56.0.0"
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros"] }
 tpchgen = "4.0.0"
 tpchgen-arrow = "4.0.0"
 clap = { version = "4", features = ["derive"] }
-mimalloc = { version = "0.1", default-features = false }
+mimalloc = { version = "0.1", default-features = false, optional = true }
 futures = "0.3"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

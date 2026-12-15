@@ -17,19 +17,21 @@
 
 ## Scoreboard (SF10, median ms)
 
-VayuDB with its own merge join over sorted files (still declared with `--sorted`),
-against DuckDB on default settings, in alternating runs on the same 4-core machine.
-StarRocks numbers come from an earlier separate run, so treat that column as
-indicative until it is re-measured head to head.
+VayuDB (default settings, no flags) against DuckDB (default settings), in alternating
+runs on the same 4-core machine; details in [BENCHMARKS.md](BENCHMARKS.md). StarRocks
+numbers come from an earlier separate run, so treat that column as indicative until
+it is re-measured head to head.
 
 | Query | VayuDB | DuckDB | vs DuckDB | StarRocks native | vs StarRocks |
 |---|---:|---:|---|---:|---|
-| j1: plain big join | 224 | 915 | ✅ 4.1× faster | 627 | likely ahead |
-| j2: join + group by | 646 | 1,424 | ✅ 2.2× faster | 777 | likely ahead |
-| j3: selective orders | 397 | 387 | ➖ tie (−3%) | 348 | ❌ behind |
-| j4: selective lineitem | 350 | 384 | ✅ 1.10× faster | 362 | ➖ tie |
-| j5: wide strings | 1,192 | 1,684 | ✅ 1.41× faster | 2,801 | likely ahead |
-| j6: many-to-many | 1,040 | 2,199 | ✅ 2.1× faster | 2,012 | likely ahead |
+| j1: plain big join | 237 | 879 | ✅ 3.71× faster | 627 | likely ahead |
+| j2: join + group by | 704 | 1,452 | ✅ 2.06× faster | 777 | likely ahead |
+| j3: selective orders | 363 | 391 | ✅ 1.08× faster | 348 | ➖ close |
+| j4: selective lineitem | 340 | 399 | ✅ 1.17× faster | 362 | likely ahead |
+| j5: wide strings | 1,182 | 1,805 | ✅ 1.53× faster | 2,801 | likely ahead |
+| j6: many-to-many | 1,003 | 2,239 | ✅ 2.23× faster | 2,012 | likely ahead |
+
+VayuDB also uses less memory than DuckDB on every query (1.1–11.6× less).
 
 ## Phase 1: beat DuckDB on all six
 
@@ -40,15 +42,17 @@ indicative until it is re-measured head to head.
 - [x] **3. Parallelism.** Default to 2× cores partitions, and split colocated files
       into evenly sized groups (an uneven 7-group split was costing j3 ~10%).
       Batch size and Parquet filter pushdown were tested and left at defaults.
-- [ ] **3b. j3: decode less.** j3 is now bound by Parquet decoding (CPU time equals
-      DuckDB's). Ideas: late materialization of lineitem columns, narrower decimals.
+- [x] **3b. j3.** Zero-copy keys and gathering matches as each batch finishes cut
+      j3's CPU time below DuckDB's. Still decode-bound: late materialization and
+      narrower decimals are the next ideas.
 - [ ] **4. Aggregate before joining** (j2). Pre-sum lineitem per order key while
       streaming the sorted files, so the join sees 4× fewer rows.
 - [ ] **5. Benchmark under a memory limit and at SF30+.** VayuDB uses 2–14× less memory
       than DuckDB; show what that means when memory is tight.
-- [ ] **6. Detect sorted data automatically**, from Parquet `sorting_columns` and file
-      min/max, so no `--sorted` flags are needed.
-- [ ] **7. Re-run the full head-to-head** and update this scoreboard and BENCHMARKS.md.
+- [x] **6. Detect sorted data automatically** from Parquet `sorting_columns` metadata,
+      verified while the join runs. No `--sorted` flags needed.
+- [x] **7. Re-run the full head-to-head** at SF10: all six queries won.
+- [ ] **7b. Confirm at SF30.**
 
 ## Phase 2: beat StarRocks on joins
 
@@ -64,7 +68,7 @@ indicative until it is re-measured head to head.
 ## Done
 
 - [x] Benchmark harness, with DuckDB and StarRocks baselines
-- [x] Range-colocated merge join: beats DuckDB on j1, j2 and j6
+- [x] Range-colocated merge join with VayuDB's own merge operator: beats DuckDB on all six queries at SF10
 - [x] Correctness tests, CI and release workflows
 
 ## Repository settings (owner)
