@@ -34,19 +34,14 @@ into joins:
 
 ## Where it stands
 
-This is milestone 1: the engine runs SQL on Parquet through DataFusion, and the
-join benchmark is set up against DuckDB and StarRocks. At TPC-H scale factor 10 on
-one 4-core machine, before any VayuDB join work:
+The engine runs SQL on Parquet through DataFusion, with a benchmark against DuckDB and
+StarRocks. Its first join optimization, a merge join over files already sorted by the
+join key, beats DuckDB on 3 of the 6 join queries at TPC-H scale factor 10, ties a
+fourth, and uses 2–14× less memory on all of them.
 
-| Median ms | VayuDB | DuckDB | StarRocks, lake | StarRocks, native |
-|---|---:|---:|---:|---:|
-| big ⋈ big join (j1) | 1,150 | 795 | 1,557 | 627 |
-| selective join (j3) | 498 | 483 | 2,604 | 348 |
-| many-to-many (j6) | 3,381 | 2,253 | 5,257 | 2,012 |
-
-Full results, caveats and how to reproduce them are in [BENCHMARKS.md](BENCHMARKS.md).
-In short: VayuDB already beats StarRocks on lake data on every query. DuckDB is
-24–50% ahead of VayuDB on most queries, and StarRocks is fastest on its own loaded tables.
+The goal is to beat DuckDB on every query, then StarRocks on joins. The plan and the
+current scoreboard are in [ROADMAP.md](ROADMAP.md); full results and how to reproduce
+them are in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Usage
 
